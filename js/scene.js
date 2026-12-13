@@ -87,7 +87,7 @@
 
   // ---------------------------------------------------------------- Figur
   function Creature(species, asleep) {
-    this.species = species; this.asleep = asleep;
+    this.species = species; this.asleep = asleep; this.resting = false;
     this.x = 0; this.y = 0; this.z = 20; this.look = 1; this.side = 1;
     this.ready = false; this.readyAt = 0; this.lift = 0; this.glad = 0;
     this.route = null; this.squashAt = -9; this.shakeAt = -9; this.popAt = -9; this.flipAt = -9; this.grow = 1;
@@ -111,10 +111,10 @@
       if (t > this.blinkAt + 0.13) this.blinkAt = t + rand(2, 7);
     },
     draw: function (g, t, size) {
-      var face = this.ready || t < this.glad || t - this.flipAt < 0.6 ? 'happy' : t > this.blinkAt ? 'blink' : 'open';
+      var face = this.ready || t < this.glad || t - this.flipAt < 0.6 ? 'happy' : this.resting || t > this.blinkAt ? 'blink' : 'open';
       var image = this.asleep ? art.sticker('shell', 'blink') : art.creature(this.species, face);
       var sx = 1, sy = 1, dx = 0, turn = 0, since;
-      if (!calm()) { var b = Math.sin(t * this.pace + this.breath); sx += 0.02 * b; sy -= 0.022 * b; }
+      if (!calm()) { var b = Math.sin(t * this.pace * (this.resting ? 0.5 : 1) + this.breath); sx += 0.02 * b; sy -= 0.022 * b; }
       since = t - this.squashAt;
       if (since >= 0 && since < 0.3) sy *= 1 - 0.2 * Math.sin(since / 0.3 * TAU) * (1 - since / 0.3);
       since = t - this.shakeAt;
@@ -172,6 +172,7 @@
   // ---------------------------------------------------------------- Spielbrett
   var TONES = ['#e8805f', '#d9679a', '#e0a04a', '#b876d8'];
   var CHEERS = ['Flossen hoch!', 'Ab ins Blaue!', 'Juhu!', 'Schwarm komplett!', 'Blubb blubb!', 'Auf geht’s!'];
+  var GOODNIGHTS = ['Gute Nacht!', 'Pssst …', 'Schlaft schön!', 'Schwarm komplett!'];
 
   function BoardScene(stage) {
     this.stage = stage; this.sea = new Sea(); this.board = null; this.mood = 'breeze'; this.insets = { top: 120, bottom: 130 };
@@ -220,13 +221,14 @@
           image: art.shelf(layout.slab.w, layout.slab.h, tone, self.stage.ratio), host: host,
           arms: host === null ? null : art.anemone(layout.slab.w * 0.9, layout.size * 0.6, art.signal(host), self.stage.ratio),
           closed: shelf.opensAfter > board.finished, waits: shelf.opensAfter - board.finished,
-          growAt: previous && previous.growAt !== undefined ? previous.growAt : -9, glow: 0, glowMode: 'off', flashAt: -9
+          growAt: previous && previous.growAt !== undefined ? previous.growAt : -9, glow: 0, glowMode: 'off', flashAt: -9,
+          done: core.isDone(board, i)
         };
       });
       board.shelves.forEach(function (shelf, i) {
         shelf.animals.forEach(function (animal, position) {
           var node = self.creatures[animal.id] = old[animal.id] || new Creature(animal.species, animal.asleep), at = layout.slot(i, position);
-          node.asleep = animal.asleep; node.route = null; node.x = at.x; node.y = at.y; node.z = 20 + position;
+          node.asleep = animal.asleep; node.resting = self.shelves[i].done; node.route = null; node.x = at.x; node.y = at.y; node.z = 20 + position;
           node.settle(layout.side(i)); node.setReady(false, t);
         });
       });
@@ -278,14 +280,10 @@
         result.awakened.forEach(function (id) { if (self.creatures[id]) self.creatures[id].wake(self.stage.time); });
       });
       if (!result.school.length) return;
-      var school = result.school.map(function (animal) {
-        var node = self.creatures[animal.id];
-        delete self.creatures[animal.id];
-        self.leaving.push(node);
-        return node;
-      });
+      var school = next.stays ? null : this.release(result.school), over = core.isSolved(next);
       this.after(landing, function () {
-        self.depart(school, move.to, layout);
+        if (school) self.depart(school, move.to, layout); else self.rest(move.to);
+        if (!school && over) self.after(0.9, function () { self.finale(); });
         next.shelves.forEach(function (shelf, i) {
           var view = self.shelves[i];
           if (!view) return;
@@ -294,6 +292,37 @@
         });
       });
       void t;
+    },
+
+    /** Nimmt die Tiere vom Brett und merkt sie für den Abschied vor. */
+    release: function (animals) {
+      var self = this;
+      return animals.map(function (animal) {
+        var node = self.creatures[animal.id];
+        delete self.creatures[animal.id];
+        node.resting = false;
+        self.leaving.push(node);
+        return node;
+      });
+    },
+    /** Volles Riff: Der fertige Schwarm schläft auf seiner Bank ein. */
+    rest: function (index) {
+      var self = this, t = this.stage.time, layout = this.layout, middle = layout.slot(index, (layout.capacity - 1) / 2);
+      this.shelves[index].flashAt = t; this.shelves[index].done = true;
+      this.board.shelves[index].animals.forEach(function (a) { self.creatures[a.id].resting = true; self.creatures[a.id].glad = t + 0.9; });
+      this.puff(middle.x, middle.y, 8, layout.size * 2);
+      this.cheers.push({ text: GOODNIGHTS[Math.floor(Math.random() * GOODNIGHTS.length)], x: layout.w / 2, y: Math.max(layout.top + 40, layout.surface(index) - layout.size - 20), start: t });
+    },
+    /** Alles sortiert: Die ruhenden Schwärme wachen auf und ziehen gemeinsam los. */
+    finale: function () {
+      var self = this, layout = this.layout, order = 0;
+      this.cheers.push({ text: 'Alle zusammen!', x: layout.w / 2, y: layout.h * 0.4, start: this.stage.time });
+      this.board.shelves.forEach(function (shelf, i) {
+        if (!shelf.animals.length) return;
+        var school = self.release(shelf.animals);
+        shelf.animals = []; self.shelves[i].done = false;
+        self.after(order++ * 0.1, function () { self.depart(school, i, layout, true); });
+      });
     },
 
     /** Gleicht die Szene mit einem beliebigen Brett ab (Zurück, Strudel, Neustart, neue Bank). */
@@ -311,6 +340,7 @@
       else this.shelves.forEach(function (view, i) {
         var opensAfter = next.shelves[i].opensAfter;
         view.closed = opensAfter > next.finished; view.waits = opensAfter - next.finished; view.glowMode = 'off';
+        view.done = core.isDone(next, i);
       });
       if (grown) this.shelves[next.shelves.length - 1].growAt = t;
       var layout = this.layout, known = {};
@@ -319,7 +349,7 @@
           var node = self.creatures[animal.id], target = layout.slot(i, position), from = places[animal.id];
           known[animal.id] = true;
           if (!node) node = self.creatures[animal.id] = new Creature(animal.species, animal.asleep);
-          node.setReady(false, t);
+          node.setReady(false, t); node.resting = core.isDone(next, i);
           if (!from) from = { x: layout.w / 2, y: -80 };
           node.x = from.x; node.y = from.y;
           if (animal.asleep) node.asleep = true; else node.wake(t);
@@ -345,12 +375,12 @@
     },
 
     /** Ein vollständiger Schwarm zieht eine Schleife und verschwindet ins offene Meer. */
-    depart: function (school, index, layout) {
+    depart: function (school, index, layout, quiet) {
       var self = this, t = this.stage.time, side = layout.side(index), w = layout.w, mx = w / 2, my = layout.surface(index) - layout.size;
       this.shelves[index].flashAt = t;
       var middle = layout.slot(index, (layout.capacity - 1) / 2);
       this.puff(middle.x, middle.y, 14, layout.size * 2);
-      this.cheers.push({ text: CHEERS[Math.floor(Math.random() * CHEERS.length)], x: mx, y: Math.max(layout.top + 40, my - 20), start: t });
+      if (!quiet) this.cheers.push({ text: CHEERS[Math.floor(Math.random() * CHEERS.length)], x: mx, y: Math.max(layout.top + 40, my - 20), start: t });
       school.slice().reverse().forEach(function (node, order) {
         var start = { x: node.x, y: node.y }, rise = order * 14, turn = { x: mx + side * 40, y: my - 70 - rise };
         var first = cubicPath(start, { x: start.x + side * 60, y: start.y - 90 }, { x: mx - side * 40, y: my + 40 }, turn);
@@ -426,6 +456,7 @@
       nodes.forEach(function (n) { if (n.z <= 60) n.draw(g, t, size); });
 
       this.shelves.forEach(function (view, i) {
+        if (view.done) { self.drawDone(g, t, size, i); return; }
         if (view.host === null) return;
         var side = layout.side(i), r = size * 0.27, cx = (side > 0 ? 0 : layout.w) + side * (layout.slab.w - size * 0.18), cy = layout.surface(i) + layout.slab.h * 0.35;
         g.beginPath(); g.arc(cx, cy, r, 0, TAU); g.fillStyle = art.SAND; g.fill();
@@ -456,6 +487,23 @@
         g.fillStyle = tone; g.fill(); g.lineWidth = 3; g.strokeStyle = art.alpha(art.lighter(tone), 0.35); g.stroke(); g.restore();
       });
     },
+    /** Sternplakette und aufsteigende Z: Diese Bank ist fertig und bleibt belegt. */
+    drawDone: function (g, t, size, i) {
+      var layout = this.layout, side = layout.side(i), r = size * 0.27, edge = side > 0 ? 0 : layout.w;
+      var cx = edge + side * (layout.slab.w - size * 0.18), cy = layout.surface(i) + layout.slab.h * 0.35, k, n;
+      g.beginPath(); g.arc(cx, cy, r, 0, TAU); g.fillStyle = art.SUN; g.fill(); g.lineWidth = Math.max(2, size * 0.05); g.strokeStyle = art.SAND; g.stroke();
+      g.beginPath();
+      for (n = 0; n < 10; n++) g.lineTo(cx + Math.sin(n * TAU / 10) * r * (n % 2 ? 0.28 : 0.64), cy - Math.cos(n * TAU / 10) * r * (n % 2 ? 0.28 : 0.64));
+      g.closePath(); g.fillStyle = '#fff'; g.fill();
+      g.fillStyle = art.SAND; g.textAlign = 'center'; g.textBaseline = 'middle';
+      for (n = 0; n < 3; n++) {
+        k = calm() ? 0.25 + n * 0.25 : (t * 0.28 + n / 3 + i * 0.17) % 1;
+        g.globalAlpha = 0.85 * Math.sin(k * Math.PI);
+        g.font = '800 ' + Math.round(size * (0.2 + 0.2 * k)) + 'px ' + this.stage.font;
+        g.fillText('z', edge + side * (layout.slab.w - size * (0.5 - 0.35 * k)), layout.surface(i) - size * (0.55 + 0.5 * k));
+      }
+      g.globalAlpha = 1;
+    },
     /** Ein Geisterbild schwimmt den empfohlenen Weg voraus. */
     drawGhost: function (g, t, size) {
       var k = ((t - this.ghost.start) % 1.7), at = this.ghost.path(easeInOut(clamp((k - 0.2) / 0.9)));
@@ -484,6 +532,7 @@
           if (!node) problem = 'Tier ' + animal.id + ' fehlt';
           else if (Math.abs(node.x - target.x) + Math.abs(node.y - target.y) > 2) problem = 'Tier ' + animal.id + ' am falschen Platz';
           else if (node.asleep !== animal.asleep) problem = 'Tier ' + animal.id + ' schläft falsch';
+          else if (node.resting !== core.isDone(self.board, i)) problem = 'Tier ' + animal.id + ' ruht falsch';
           else if (node.look !== self.layout.side(i)) problem = 'Tier ' + animal.id + ' schaut falsch';
         });
       });

@@ -1,5 +1,5 @@
 /* Macht Riffbande offline spielbar. Mit Netz kommt immer die neueste Fassung. */
-const CACHE = 'riffbande-v1';
+const CACHE = 'riffbande-v2';
 const FILES = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'js/core.js', 'js/art.js', 'js/scene.js', 'js/synth.js', 'js/worker.js', 'js/app.js',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 

@@ -69,6 +69,7 @@ h1 span:nth-child(4n+3) { color: var(--lagoon); } h1 span:nth-child(4n) { color:
 h2 { font-size: 32px; font-weight: 900; line-height: 1.15; }
 #mood { display: flex; justify-content: center; align-items: center; font-size: 16px; font-weight: 700; }
 #mood svg { margin-right: 7px; font-size: 20px; }
+#mood b { margin-left: 10px; padding: 2px 11px; border-radius: 99px; background: var(--sun); color: var(--ink); font-weight: 800; text-shadow: none; white-space: nowrap; }
 #progress { display: flex; flex-wrap: wrap; justify-content: center; margin-top: 5px; min-height: 21px; }
 #progress svg { margin: 0 3px; font-size: 21px; color: rgba(255, 255, 255, .32); transition: color .3s, transform .3s; }
 #progress .done { color: var(--sun); transform: scale(1.15); }
@@ -94,7 +95,7 @@ h2 { font-size: 32px; font-weight: 900; line-height: 1.15; }
 #card .quiet { font-size: 17px; opacity: .72; }
 #card .big { display: flex; margin: 20px auto 0; }
 #card .link { margin-top: 20px; padding: 8px 14px; font-size: 18px; font-weight: 700; }
-#card .portrait { display: block; width: 130px; height: 130px; margin: 0 auto 8px; }
+#card .portrait { position: static; display: block; width: 130px; height: 130px; margin: 0 auto 8px; }
 .threeStars { display: flex; justify-content: center; align-items: flex-end; height: 90px; margin-bottom: 14px; font-size: 64px; color: rgba(23, 40, 74, .13); }
 .threeStars svg { margin: 0 4px; transition: transform .35s cubic-bezier(.3, 2, .6, 1), color .2s; transform: scale(.75); }
 .threeStars svg:nth-child(2) { font-size: 82px; }

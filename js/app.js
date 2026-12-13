@@ -31,7 +31,7 @@
       save.player.history.push({ number: n, difficulty: Math.max(0, value - 1.15 + [0.8, -0.6, 0, 0.25, 0][n % 5]), mastery: 0.8, stars: 2 + n % 2, skill: value });
     }
     save.player.skill = skill; save.player.played = level - 1; save.stars = (level - 1) * 2;
-    save.player.knownTwists = core.TWISTS.filter((_, i) => level > [4, 7, 11][i]);
+    save.player.knownTwists = core.TWISTS.filter((_, i) => level > [4, 7, 11, 14][i]);
     if (!query.has('intro')) save.explained = core.TWISTS.slice();
     save.schools = save.schools.map((_, i) => i < Player.speciesUnlocked(level) ? (i * 5) % 13 + 2 : 0);
     return save;
@@ -130,7 +130,11 @@
   }
 
   /** Das nächste Level entsteht schon, während die Siegeskarte zu sehen ist. */
-  function planNext() { return (upcoming = brain.run('level', Player.plan(save.player, save.levelNumber, core.newSeed()))); }
+  function planNext() {
+    const plan = Player.plan(save.player, save.levelNumber, core.newSeed()), forced = query.get('twist');
+    if (forced) { plan.featured = forced; plan.twists = plan.twists.filter(t => t !== forced).concat(forced); }
+    return (upcoming = brain.run('level', plan));
+  }
   function nextLevel() { const task = upcoming || planNext(); upcoming = null; return task; }
 
   function begin(session) {
@@ -141,8 +145,9 @@
     measureBars();
     scene.present(session.board, session.level.mood);
     store();
-    const news = session.level.twists.find(t => save.explained.indexOf(t) < 0);
-    if (news) showTwist(news);
+    // Neues wird einmal erklärt, ein volles Riff jedes Mal angekündigt.
+    const news = session.level.twists.find(t => save.explained.indexOf(t) < 0) || (session.board.stays ? 'full' : null);
+    if (news && phase === 'playing') showTwist(news);
     if (phase === 'stuck') showStuck();
     tutorial();
     render();
@@ -168,11 +173,11 @@
   // ---------------------------------------------------------------- Züge
   function tap(index) {
     if (!canPlay()) return;
-    const board = save.session.board, animals = board.shelves[index].animals;
+    const board = save.session.board, animals = board.shelves[index].animals, free = animals.length > 0 && !core.isDone(board, index);
     if (guide && guide.steps) guide = null;
     scene.clearHint();
     if (selected === null) {
-      if (animals.length) select(index); else scene.reject(index);
+      if (free) select(index); else { scene.reject(index); if (animals.length) sound.play('deny'); }
     } else if (selected === index) {
       sound.play('drop');
       select(null);
@@ -181,7 +186,7 @@
     } else {
       scene.reject(selected);
       // Passt nicht: Die angetippte Bank wird zur neuen Auswahl.
-      if (animals.length) select(index); else sound.play('deny');
+      if (free) select(index); else sound.play('deny');
     }
     render();
   }
@@ -230,8 +235,10 @@
     save.stars += stars; save.levelNumber++; guide = null;
     planNext();
     const change = save.player.skill - before, friend = friends().length > known ? friends().length - 1 : null;
-    later(1.5, () => { if (save.session === session && phase === 'playing') { sound.play('win'); scene.celebrate(); } });
-    later(2, () => { if (save.session === session && phase === 'playing') { phase = 'won'; render(); showVictory(outcome, stars, change, friend); } });
+    // Im vollen Riff ziehen zum Schluss erst alle Schwärme gemeinsam los.
+    const wait = session.board.stays ? 1.6 : 0;
+    later(1.5 + wait * 0.6, () => { if (save.session === session && phase === 'playing') { sound.play('win'); scene.celebrate(); } });
+    later(2 + wait, () => { if (save.session === session && phase === 'playing') { phase = 'won'; render(); showVictory(outcome, stars, change, friend); } });
   }
 
   // ---------------------------------------------------------------- Hilfen
@@ -304,7 +311,7 @@
     $('wait').hidden = phase !== 'preparing';
     $('shelves').hidden = !session || phase === 'preparing';
     $('level').textContent = 'Level ' + (session ? session.level.number : save.levelNumber);
-    $('mood').innerHTML = session ? icon(session.level.mood) + MOODS[session.level.mood] : '';
+    $('mood').innerHTML = session ? icon(session.level.mood) + MOODS[session.level.mood] + (session.board.stays ? '<b>Volles Riff</b>' : '') : '';
     const total = session ? core.totalSchools(session.board) : 0, done = session ? session.board.finished : 0, progress = $('progress');
     if (progress.children.length !== total) progress.innerHTML = icon('fish').repeat(total);
     Array.from(progress.children).forEach((fish, i) => fish.setAttribute('class', i < done ? 'done' : ''));
@@ -374,6 +381,7 @@
       let text = 'Bank ' + (i + 1);
       if (shelf.host !== null) text += ', nur für ' + art.SPECIES[shelf.host].kind;
       if (!core.isOpen(board, i)) text += ', noch geschlossen';
+      else if (core.isDone(board, i)) text += `, fertig: ${art.SPECIES[shelf.animals[0].species].kind}, Schwarm ruht`;
       else if (!shelf.animals.length) text += ', leer';
       else text += ', von vorn: ' + shelf.animals.slice().reverse().map(a => a.asleep ? 'schlafend' : art.SPECIES[a.species].kind).join(', ');
       button.setAttribute('aria-label', text);
@@ -451,12 +459,21 @@
   const TWIST = {
     sleepers: ['shell:blink', 'Schlafmuscheln', 'Manche Tiere schlafen noch in ihrer Muschel. Sie wachen auf, sobald sie ganz vorn sitzen oder ein Artgenosse direkt vor ihnen liegt.'],
     anemone: ['crab:happy', 'Anemonenbank', 'Hier darf nur der Stammgast auf der Plakette anlegen. Alle anderen müssen woandershin.'],
-    bud: ['bud:blink', 'Korallenknospe', 'Diese Bank muss erst wachsen. Schick so viele Schwärme los, wie auf der Knospe steht, dann geht sie auf.']
+    bud: ['bud:blink', 'Korallenknospe', 'Diese Bank muss erst wachsen. Schick so viele Schwärme los, wie auf der Knospe steht, dann geht sie auf.'],
+    full: ['octopus:blink', 'Volles Riff', 'Aufgepasst, hier gilt eine andere Regel: Fertige Schwärme schwimmen nicht davon. Sie schlafen auf ihrer Bank ein und belegen sie bis zum Schluss. Erst wenn alle sortiert sind, ziehen sie gemeinsam los.']
   };
+  const FULL_AGAIN = 'Fertige Schwärme bleiben diesmal liegen und belegen ihre Bank. Teil dir den Platz gut ein!';
   function showTwist(twist) {
     explaining = true;
-    const done = () => { explaining = false; save.explained.push(twist); closeCard(); store(); render(); };
-    openCard(`<p class="quiet">Neu im Riff</p><canvas class="portrait" data-art="${TWIST[twist][0]}"></canvas><h3>${TWIST[twist][1]}</h3><p>${TWIST[twist][2]}</p><button class="big" data-do="done">Alles klar</button>`,
+    const known = save.explained.indexOf(twist) >= 0;
+    const done = () => {
+      explaining = false;
+      if (!known) save.explained.push(twist);
+      closeCard(); store(); render();
+      // Auch wenn gerade etwas anderes neu war: Das volle Riff wird immer angekündigt.
+      if (twist !== 'full' && phase === 'playing' && save.session.board.stays) showTwist('full');
+    };
+    openCard(`<p class="quiet">${known ? 'Sonderlevel' : 'Neu im Riff'}</p><canvas class="portrait" data-art="${TWIST[twist][0]}"></canvas><h3>${TWIST[twist][1]}</h3><p>${known ? FULL_AGAIN : TWIST[twist][2]}</p><button class="big" data-do="done">${known ? 'Los geht’s' : 'Alles klar'}</button>`,
       { label: TWIST[twist][1], escape: done, actions: { done } });
     render();
   }
