@@ -159,6 +159,8 @@
     this.free = h - top - bottom - this.row * this.rows;
   }
   Layout.prototype = {
+    /** Länge einer Bank mit `room` Plätzen. Felsnischen sind kürzer. */
+    width: function (room) { return this.wall + this.gap * room + this.size * 0.35; },
     side: function (i) { return i % 2 ? -1 : 1; },
     surface: function (i) { return this.top + this.free / 2 + this.row * (Math.floor(i / 2) + 1) - this.row * 0.17; },
     slot: function (i, position) {
@@ -216,9 +218,13 @@
       this.creatures = {};
       this.shelves = board.shelves.map(function (shelf, i) {
         var host = shelf.host, tone = host === null ? TONES[shelf.id % TONES.length] : art.mix(art.signal(host), '#8a6a9a', 0.35);
+        if (shelf.room) tone = '#9a93b8';
+        if (shelf.outflow) tone = '#2f9fc4';
+        var width = layout.width(core.roomOf(board, shelf));
         var previous = self.shelves[i];
         return {
-          image: art.shelf(layout.slab.w, layout.slab.h, tone, self.stage.ratio), host: host,
+          image: art.shelf(width, layout.slab.h, tone, self.stage.ratio), host: host, width: width, outflow: !!shelf.outflow,
+          lock: core.hasLock(shelf) ? shelf.lock : null, locked: core.isLocked(board, i), unlockAt: -9,
           arms: host === null ? null : art.anemone(layout.slab.w * 0.9, layout.size * 0.6, art.signal(host), self.stage.ratio),
           closed: shelf.opensAfter > board.finished, waits: shelf.opensAfter - board.finished,
           growAt: previous && previous.growAt !== undefined ? previous.growAt : -9, glow: 0, glowMode: 'off', flashAt: -9,
@@ -287,6 +293,7 @@
         next.shelves.forEach(function (shelf, i) {
           var view = self.shelves[i];
           if (!view) return;
+          if (result.unlocked.indexOf(i) >= 0) { view.locked = false; view.unlockAt = self.stage.time; }
           if (result.opened.indexOf(i) >= 0) { view.closed = false; view.growAt = self.stage.time; }
           else if (view.closed) view.waits = shelf.opensAfter - next.finished;
         });
@@ -340,7 +347,7 @@
       else this.shelves.forEach(function (view, i) {
         var opensAfter = next.shelves[i].opensAfter;
         view.closed = opensAfter > next.finished; view.waits = opensAfter - next.finished; view.glowMode = 'off';
-        view.done = core.isDone(next, i);
+        view.done = core.isDone(next, i); view.locked = core.isLocked(next, i);
       });
       if (grown) this.shelves[next.shelves.length - 1].growAt = t;
       var layout = this.layout, known = {};
@@ -427,15 +434,18 @@
         var flash = t - view.flashAt < 0.7 ? 0.9 * (1 - (t - view.flashAt) / 0.7) : 0, strength = Math.max(view.glow, flash);
         if (strength > 0.01) {
           g.globalAlpha = strength; g.globalCompositeOperation = 'lighter';
-          g.drawImage(art.glow(), x + side * slab.w / 2 - slab.w * 0.625, y - size * 1.3, slab.w * 1.25, size * 2);
+          g.drawImage(art.glow(), x + side * view.width / 2 - view.width * 0.625, y - size * 1.3, view.width * 1.25, size * 2);
           g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
         }
         if (view.closed) return;
         var length = easeOut(clamp((t - view.growAt) / 0.55));
         g.save(); g.translate(x, y); g.scale(side * Math.max(0.001, length), 1);
         if (view.arms) g.drawImage(view.arms, 0, -size * 0.6 + 4, slab.w * 0.9, size * 0.6);
-        g.drawImage(view.image, 0, -6, slab.w, slab.h);
-        g.restore();
+        // Eine leere Strömungsbank ist für den Rest des Levels nutzlos und tritt zurück.
+        if (view.outflow && !self.board.shelves[i].animals.length) g.globalAlpha = 0.4;
+        g.drawImage(view.image, 0, -6, view.width, slab.h);
+        if (view.outflow) self.drawCurrent(g, t, size, view.width, slab.h);
+        g.restore(); g.globalAlpha = 1;
       });
       this.drawWalls(g);
 
@@ -454,8 +464,10 @@
       nodes.forEach(function (n) { n.update(t); });
       nodes.sort(function (a, b) { return a.z - b.z; });
       nodes.forEach(function (n) { if (n.z <= 60) n.draw(g, t, size); });
+      if (this.board.together) this.drawHearts(g, t, size);
 
       this.shelves.forEach(function (view, i) {
+        if (view.lock !== null && (view.locked || t - view.unlockAt < 0.6)) self.drawLock(g, t, size, i, view);
         if (view.done) { self.drawDone(g, t, size, i); return; }
         if (view.host === null) return;
         var side = layout.side(i), r = size * 0.27, cx = (side > 0 ? 0 : layout.w) + side * (layout.slab.w - size * 0.18), cy = layout.surface(i) + layout.slab.h * 0.35;
@@ -486,6 +498,52 @@
         g.lineTo(-30, h + 60); g.closePath();
         g.fillStyle = tone; g.fill(); g.lineWidth = 3; g.strokeStyle = art.alpha(art.lighter(tone), 0.35); g.stroke(); g.restore();
       });
+    },
+    /** Pfeile auf der Strömungsbank treiben zum offenen Ende. */
+    drawCurrent: function (g, t, size, width, h) {
+      var a = size * 0.1, n, k, x;
+      g.strokeStyle = '#fff'; g.lineWidth = Math.max(2.5, size * 0.055); g.lineCap = g.lineJoin = 'round';
+      for (n = 0; n < 4; n++) {
+        k = calm() ? (n + 0.5) / 4 : (t * 0.22 + n / 4) % 1;
+        x = this.layout.wall + (width - this.layout.wall - size * 0.35) * k;
+        g.save(); g.globalAlpha *= 0.95 * Math.sin(k * Math.PI);
+        g.beginPath(); g.moveTo(x - a * 0.6, h * 0.36 - a); g.lineTo(x + a * 0.6, h * 0.36); g.lineTo(x - a * 0.6, h * 0.36 + a); g.stroke(); g.restore();
+      }
+    },
+    /** Herzen zwischen unzertrennlichen Nachbarn. Sie schwimmen beim Umzug mit. */
+    drawHearts: function (g, t, size) {
+      var self = this, r = size * 0.1;
+      this.board.shelves.forEach(function (shelf, i) {
+        if (self.shelves[i] && self.shelves[i].done) return;
+        for (var n = 1; n < shelf.animals.length; n++) {
+          var a = shelf.animals[n - 1], b = shelf.animals[n], one = self.creatures[a.id], two = self.creatures[b.id];
+          if (a.species !== b.species || a.asleep || b.asleep || !one || !two || Math.abs(one.x - two.x) > size * 1.3 || Math.abs(one.y - two.y) > size) continue;
+          var beat = calm() ? 1 : 1 + 0.12 * Math.sin(t * 3.4 + n);
+          g.save(); g.translate((one.x + two.x) / 2, (one.y + two.y) / 2 + size * 0.2 - (one.lift + two.lift) * size * 0.1); g.scale(beat, beat);
+          g.beginPath(); g.moveTo(0, r * 1.25);
+          g.bezierCurveTo(-r * 2.1, -r * 0.1, -r * 1.1, -r * 1.6, 0, -r * 0.5);
+          g.bezierCurveTo(r * 1.1, -r * 1.6, r * 2.1, -r * 0.1, 0, r * 1.25);
+          g.closePath(); g.lineJoin = 'round'; g.lineWidth = Math.max(3, size * 0.07); g.strokeStyle = art.SAND; g.stroke(); g.fillStyle = art.CORAL; g.fill(); g.restore();
+        }
+      });
+    },
+    /** Netz über der Schlossbank und eine Plakette mit der Art, die sie öffnet. */
+    drawLock: function (g, t, size, i, view) {
+      var layout = this.layout, side = layout.side(i), open = view.locked ? 0 : clamp((t - view.unlockAt) / 0.6), n, step = size * 0.26;
+      var left = layout.wall * 0.6, right = view.width - size * 0.1, top = -size * 1.02, bottom = size * 0.04, r = size * 0.33;
+      g.save(); g.translate(side > 0 ? 0 : layout.w, layout.surface(i)); g.scale(side, 1); g.globalAlpha = 1 - open;
+      g.save(); g.beginPath(); g.rect(left, top - size * 0.5 * open, right - left, bottom - top); g.clip();
+      g.fillStyle = 'rgba(23,40,74,0.34)'; g.fillRect(left, top - size * 0.5 * open, right - left, bottom - top);
+      g.beginPath();
+      for (n = left - size * 1.2; n < right + size * 1.2; n += step) { g.moveTo(n, top - size * 0.5 * open); g.lineTo(n + size * 1.06, bottom); g.moveTo(n + size * 1.06, top - size * 0.5 * open); g.lineTo(n, bottom); }
+      g.strokeStyle = 'rgba(255,243,220,0.5)'; g.lineWidth = Math.max(1.5, size * 0.025); g.stroke(); g.restore();
+      // Vorhängeschloss: Bügel, Körper, Schlüsselart.
+      g.translate(right - r * 0.5, -size * 0.36); g.scale(1 + open * 0.5, 1 + open * 0.5);
+      g.beginPath(); g.arc(0, -r * 0.75, r * 0.58, Math.PI, 0); g.lineTo(r * 0.58, -r * 0.3); g.moveTo(-r * 0.58, -r * 0.75); g.lineTo(-r * 0.58, -r * 0.3);
+      g.lineCap = 'round'; g.lineWidth = r * 0.46; g.strokeStyle = art.SAND; g.stroke(); g.lineWidth = r * 0.24; g.strokeStyle = '#8b93ad'; g.stroke();
+      g.beginPath(); g.arc(0, r * 0.25, r, 0, TAU); g.fillStyle = art.SUN; g.fill(); g.lineWidth = Math.max(2, size * 0.05); g.strokeStyle = art.SAND; g.stroke();
+      g.drawImage(art.creature(view.lock), -r * 0.88, r * 0.25 - r * 0.88, r * 1.76, r * 1.76);
+      g.restore(); g.globalAlpha = 1;
     },
     /** Sternplakette und aufsteigende Z: Diese Bank ist fertig und bleibt belegt. */
     drawDone: function (g, t, size, i) {

@@ -4,7 +4,9 @@
 (function (root) {
   'use strict';
   var Riff = root.Riff = root.Riff || {};
-  var TWISTS = ['sleepers', 'anemone', 'bud', 'full'];
+  var TWISTS = ['sleepers', 'anemone', 'bud', 'full', 'nook', 'flow', 'together', 'lock'];
+  /** Sonderregeln: höchstens eine je Level, später auch zwei. Die übrigen Besonderheiten dürfen immer dabei sein. */
+  var SPECIALS = ['full', 'nook', 'flow', 'together', 'lock'];
 
   // ---------------------------------------------------------------- Zufall
 
@@ -33,12 +35,15 @@
   function newSeed() { return Math.floor(Math.random() * 4294967296); }
 
   // ---------------------------------------------------------------- Brett
-  // Bank: { id, animals: [{ id, species, asleep }], host, opensAfter }
+  // Bank: { id, animals: [{ id, species, asleep }], host, opensAfter, room, outflow, lock }
+  // `room`: Plätze einer Felsnische, sonst null. `outflow`: Strömungsbank, hier landet niemand.
+  // `lock`: Die Bank öffnet sich, sobald kein Tier dieser Art mehr unsortiert ist. Ältere Spielstände kennen diese Felder nicht.
   // Index 0 sitzt an der Felswand, das letzte Tier am offenen Ende.
   // `stays` (Volles Riff): Fertige Schwärme bleiben liegen und belegen ihre Bank bis zum Schluss.
+  // `together` (Unzertrennlich): Eine Gruppe zieht nur um, wenn alle Platz haben.
 
-  function makeBoard(capacity, shelves, finished, stays) {
-    var board = { capacity: capacity, shelves: shelves, finished: finished || 0, stays: !!stays };
+  function makeBoard(capacity, shelves, finished, stays, together) {
+    var board = { capacity: capacity, shelves: shelves, finished: finished || 0, stays: !!stays, together: !!together };
     for (var i = 0; i < shelves.length; i++) wakeTip(board, i);
     return board;
   }
@@ -48,13 +53,24 @@
       capacity: board.capacity,
       finished: board.finished,
       stays: !!board.stays,
+      together: !!board.together,
       shelves: board.shelves.map(function (shelf) {
         return {
-          id: shelf.id, host: shelf.host, opensAfter: shelf.opensAfter,
+          id: shelf.id, host: shelf.host, opensAfter: shelf.opensAfter, room: shelf.room || null, outflow: !!shelf.outflow, lock: hasLock(shelf) ? shelf.lock : null,
           animals: shelf.animals.map(function (a) { return { id: a.id, species: a.species, asleep: a.asleep }; })
         };
       })
     };
+  }
+
+  function hasLock(shelf) { return shelf.lock !== null && shelf.lock !== undefined; }
+  function roomOf(board, shelf) { return shelf.room || board.capacity; }
+  /** Verschlossen, solange noch ein Tier der Schlüsselart unsortiert ist. */
+  function isLocked(board, index) {
+    var shelf = board.shelves[index];
+    return hasLock(shelf) && board.shelves.some(function (other, i) {
+      return !isDone(board, i) && other.animals.some(function (a) { return a.species === shelf.lock; });
+    });
   }
 
   function tip(shelf) { return shelf.animals.length ? shelf.animals[shelf.animals.length - 1] : null; }
@@ -71,26 +87,27 @@
   function isDone(board, index) { return !!board.stays && isComplete(board, board.shelves[index]); }
   function isSolved(board) { return board.shelves.every(function (shelf, i) { return !shelf.animals.length || isDone(board, i); }); }
   function totalSchools(board) { return (board.stays ? 0 : board.finished) + Math.floor(animalCount(board) / board.capacity); }
-  function isOpen(board, index) { return board.shelves[index].opensAfter <= board.finished; }
+  function isOpen(board, index) { return board.shelves[index].opensAfter <= board.finished && !isLocked(board, index); }
 
   /** Wie viele Tiere der Zug bewegt. 0 bedeutet: nicht erlaubt. */
   function countFor(board, from, to) {
     if (from === to || !isOpen(board, from) || !isOpen(board, to) || isDone(board, from)) return 0;
     var last = tip(board.shelves[from]), target = board.shelves[to], other = tip(target);
-    if (!last) return 0;
+    if (!last || target.outflow) return 0;
     if (target.host !== null && target.host !== last.species) return 0;
     if (other && other.species !== last.species) return 0;
-    return Math.min(tipCount(board.shelves[from]), board.capacity - target.animals.length);
+    var group = tipCount(board.shelves[from]), space = roomOf(board, target) - target.animals.length;
+    return board.together && space < group ? 0 : Math.min(group, space);
   }
 
-  /** Züge, die wirklich etwas verändern: Eine sortenreine Bank umzuziehen zählt nicht. */
+  /** Züge, die wirklich etwas verändern: Eine sortenreine Bank auf eine gleichartige leere umzuziehen zählt nicht. */
   function usefulMoves(board) {
     var moves = [];
     for (var from = 0; from < board.shelves.length; from++) {
       var source = board.shelves[from], whole = tipCount(source) === source.animals.length;
       for (var to = 0; to < board.shelves.length; to++) {
         var target = board.shelves[to];
-        if (whole && !target.animals.length && target.host === null) continue;
+        if (whole && !target.animals.length && target.host === null && !source.outflow && roomOf(board, source) === roomOf(board, target)) continue;
         if (countFor(board, from, to) > 0) moves.push({ from: from, to: to });
       }
     }
@@ -102,7 +119,8 @@
     var count = countFor(board, from, to);
     if (!count) return null;
     var source = board.shelves[from], target = board.shelves[to];
-    var result = { moved: source.animals.splice(source.animals.length - count, count).reverse(), awakened: [], school: [], opened: [] };
+    var locked = board.shelves.map(function (shelf, index) { return isLocked(board, index); });
+    var result = { moved: source.animals.splice(source.animals.length - count, count).reverse(), awakened: [], school: [], opened: [], unlocked: [] };
     target.animals = target.animals.concat(result.moved);
     if (isComplete(board, target)) {
       result.school = target.animals.slice();
@@ -110,6 +128,7 @@
       board.finished++;
       board.shelves.forEach(function (shelf, index) {
         if (shelf.opensAfter > 0 && shelf.opensAfter === board.finished) result.opened.push(index);
+        if (locked[index] && !isLocked(board, index)) result.unlocked.push(index);
       });
     }
     result.awakened = wakeTip(board, from);
@@ -125,9 +144,10 @@
     return awakened;
   }
 
+  function emptyShelf(id) { return { id: id, animals: [], host: null, opensAfter: 0, room: null, outflow: false, lock: null }; }
   function addShelfTo(board) {
     var highest = board.shelves.reduce(function (max, s) { return Math.max(max, s.id); }, -1);
-    board.shelves.push({ id: highest + 1, animals: [], host: null, opensAfter: 0 });
+    board.shelves.push(emptyShelf(highest + 1));
   }
 
   // ---------------------------------------------------------------- Lösungssuche
@@ -163,7 +183,10 @@
     var hosts = board.shelves.map(function (s) { return s.host === null ? 0 : s.host + 1; });
     var opensAfter = board.shelves.map(function (s) { return s.opensAfter; });
     var plain = [];
-    board.shelves.forEach(function (s, i) { if (s.host === null && s.opensAfter <= board.finished) plain.push(i); });
+    var rooms = board.shelves.map(function (s) { return roomOf(board, s); });
+    var outflow = board.shelves.map(function (s) { return !!s.outflow; }), together = !!board.together;
+    var locks = board.shelves.map(function (s) { return hasLock(s) ? s.lock + 1 : 0; }), anyLock = locks.some(Boolean);
+    board.shelves.forEach(function (s, i) { if (s.host === null && s.opensAfter <= board.finished && !s.room && !s.outflow && !locks[i]) plain.push(i); });
     var startAnimals = animalCount(board), stays = !!board.stays, uniform = 0x11111 & full;
     /** Volle, sortenreine Bank: Jede 4-Bit-Stelle trägt dieselbe Art. */
     function complete(packed) { return packed !== 0 && packed === (packed & 15) * uniform; }
@@ -218,6 +241,15 @@
       }
       return keyCount - 1;
     }
+    /** Bitmaske aller Arten, von denen noch Tiere unsortiert sind. */
+    function looseSpecies() {
+      var mask = 0;
+      for (var i = 0; i < n; i++) {
+        if (stays && complete(current[i])) continue;
+        for (var rest = current[i]; rest; rest >>= 4) mask |= 1 << (rest & 15);
+      }
+      return mask;
+    }
     /** Mindestzahl noch nötiger Züge: Jeder Zug verbindet höchstens zwei Gruppen. */
     function estimate(state) {
       var groups = 0, animals = 0;
@@ -265,24 +297,27 @@
         return { status: 'solved', moves: moves.reverse() };
       }
       if (++expanded > budget) return { status: 'unknown', moves: [] };
+      var loose = anyLock ? looseSpecies() : 0;
       var finished = stays ? resting : board.finished + Math.floor((startAnimals - animals) / capacity);
 
       for (var from = 0; from < n; from++) {
         var source = current[from];
-        if (!source || (stays && complete(source))) continue;
+        if (!source || (stays && complete(source)) || (locks[from] && loose >> locks[from] & 1)) continue;
         var size = sizeOf(source), species = (source >> ((size - 1) * 4)) & 15, group = groupOf(source, size, species);
-        var triedEmpty = false;
+        var triedEmpty = 0;
         for (var to = 0; to < n; to++) {
-          if (to === from || opensAfter[to] > finished) continue;
+          if (to === from || opensAfter[to] > finished || outflow[to] || (locks[to] && loose >> locks[to] & 1)) continue;
           if (hosts[to] && hosts[to] !== species) continue;
           var target = current[to], targetSize = sizeOf(target);
           if (!targetSize) {
+            // Gleich große leere Bänke sind austauschbar, eine genügt.
             if (!hosts[to]) {
-              if (triedEmpty || group === size) continue;
-              triedEmpty = true;
+              if (triedEmpty >> rooms[to] & 1 || (group === size && !outflow[from] && rooms[from] === rooms[to])) continue;
+              triedEmpty |= 1 << rooms[to];
             }
-          } else if (targetSize >= capacity || ((target >> ((targetSize - 1) * 4)) & 15) !== species) continue;
-          var count = Math.min(group, capacity - targetSize), filled = target;
+          } else if (targetSize >= rooms[to] || ((target >> ((targetSize - 1) * 4)) & 15) !== species) continue;
+          var count = Math.min(group, rooms[to] - targetSize), filled = target;
+          if (together && count < group) continue;
           for (i = 0; i < count; i++) filled |= species << ((targetSize + i) * 4);
           if (!stays && complete(filled)) filled = 0;
           next.set(current);
@@ -371,7 +406,8 @@
   }
 
   // ---------------------------------------------------------------- Levelgenerator
-  // Bauplan: [Schwärme, Arten, Plätze, freie Bänke, Schläferanteil, Anemonen, Knospen, typische Schwierigkeit, volles Riff]
+  // Bauplan: [Schwärme, Arten, Plätze, freie Bänke, Schläferanteil, Anemonen, Knospen, typische Schwierigkeit, Sonderregeln]
+  // Sonderregeln: { full, together: 1 }, { nook, flow, lock: Anzahl der Bänke }
 
   var RECIPES = [
     [2, 2, 4, 2, 0, 0, 0, 0.00], [3, 3, 4, 2, 0, 0, 0, 0.10], [4, 4, 4, 2, 0, 0, 0, 0.43], [6, 4, 4, 2, 0, 0, 0, 0.52],
@@ -393,23 +429,78 @@
     [9, 9, 5, 2, 0, 0, 0, 6.41], [10, 10, 4, 2, 0.6, 0, 0, 6.45], [9, 9, 5, 1, 0, 1, 1, 6.74], [9, 9, 5, 2, 0.4, 0, 1, 6.91],
     [10, 10, 5, 2, 0, 0, 0, 7.27], [10, 10, 5, 2, 0.4, 0, 0, 7.91],
     // Volles Riff: Fertige Schwärme bleiben liegen.
-    [5, 5, 4, 2, 0, 0, 0, 1.27, 1], [5, 5, 5, 2, 0, 0, 0, 2.21, 1], [6, 6, 4, 2, 0, 0, 0, 2.38, 1], [6, 6, 4, 2, 0, 0, 1, 2.52, 1],
-    [6, 6, 4, 2, 0.3, 0, 0, 2.94, 1], [7, 7, 4, 2, 0, 0, 0, 3.66, 1], [6, 6, 5, 2, 0, 0, 0, 3.79, 1], [8, 8, 4, 2, 0, 0, 1, 3.82, 1],
-    [7, 7, 4, 2, 0.3, 0, 0, 4.15, 1], [7, 7, 4, 1, 0, 1, 0, 4.38, 1], [8, 8, 4, 2, 0, 0, 0, 4.68, 1], [7, 7, 5, 2, 0, 0, 0, 4.96, 1],
-    [9, 9, 4, 1, 0, 1, 1, 5.21, 1], [8, 8, 4, 2, 0.3, 0, 0, 5.18, 1], [9, 9, 4, 2, 0, 0, 0, 5.59, 1], [7, 7, 5, 1, 0, 1, 1, 5.40, 1],
-    [8, 8, 5, 2, 0, 0, 0, 5.98, 1], [10, 10, 4, 2, 0, 0, 0, 6.23, 1], [9, 9, 4, 2, 0.3, 0, 0, 6.05, 1], [8, 8, 5, 2, 0.3, 0, 0, 6.51, 1],
-    [9, 9, 5, 2, 0, 0, 0, 7.09, 1], [9, 9, 5, 2, 0.3, 0, 0, 7.56, 1], [10, 10, 5, 2, 0, 0, 0, 7.72, 1], [10, 10, 5, 2, 0.3, 0, 0, 8.36, 1]
+    [5, 5, 4, 2, 0, 0, 0, 1.27, { full: 1 }], [5, 5, 5, 2, 0, 0, 0, 2.21, { full: 1 }], [6, 6, 4, 2, 0, 0, 0, 2.38, { full: 1 }], [6, 6, 4, 2, 0, 0, 1, 2.52, { full: 1 }],
+    [6, 6, 4, 2, 0.3, 0, 0, 2.94, { full: 1 }], [7, 7, 4, 2, 0, 0, 0, 3.66, { full: 1 }], [6, 6, 5, 2, 0, 0, 0, 3.79, { full: 1 }], [8, 8, 4, 2, 0, 0, 1, 3.82, { full: 1 }],
+    [7, 7, 4, 2, 0.3, 0, 0, 4.15, { full: 1 }], [7, 7, 4, 1, 0, 1, 0, 4.38, { full: 1 }], [8, 8, 4, 2, 0, 0, 0, 4.68, { full: 1 }], [7, 7, 5, 2, 0, 0, 0, 4.96, { full: 1 }],
+    [9, 9, 4, 1, 0, 1, 1, 5.21, { full: 1 }], [8, 8, 4, 2, 0.3, 0, 0, 5.18, { full: 1 }], [9, 9, 4, 2, 0, 0, 0, 5.59, { full: 1 }], [7, 7, 5, 1, 0, 1, 1, 5.40, { full: 1 }],
+    [8, 8, 5, 2, 0, 0, 0, 5.98, { full: 1 }], [10, 10, 4, 2, 0, 0, 0, 6.23, { full: 1 }], [9, 9, 4, 2, 0.3, 0, 0, 6.05, { full: 1 }], [8, 8, 5, 2, 0.3, 0, 0, 6.51, { full: 1 }],
+    [9, 9, 5, 2, 0, 0, 0, 7.09, { full: 1 }], [9, 9, 5, 2, 0.3, 0, 0, 7.56, { full: 1 }], [10, 10, 5, 2, 0, 0, 0, 7.72, { full: 1 }], [10, 10, 5, 2, 0.3, 0, 0, 8.36, { full: 1 }],
+    // Felsnische
+    [4, 4, 5, 1, 0.3, 0, 0, 1.05, { nook: 2 }], [7, 7, 4, 2, 0, 0, 0, 1.48, { nook: 1 }], [7, 7, 4, 2, 0.3, 0, 0, 1.99, { nook: 1 }],
+    [7, 7, 4, 1, 0, 0, 0, 2.47, { nook: 2 }], [5, 5, 5, 1, 0, 0, 0, 3.06, { nook: 1 }], [8, 8, 4, 1, 0, 0, 0, 3.59, { nook: 2 }],
+    [8, 8, 5, 1, 0, 0, 0, 4.11, { nook: 2 }], [7, 7, 4, 1, 0, 0, 0, 4.31, { nook: 1 }], [8, 8, 4, 1, 0, 0, 0, 4.90, { nook: 1 }],
+    [9, 9, 5, 1, 0.3, 0, 0, 5.66, { nook: 2 }], [10, 10, 4, 1, 0, 0, 0, 6.21, { nook: 1 }], [10, 10, 5, 1, 0.3, 0, 0, 6.66, { nook: 2 }],
+    [9, 9, 5, 1, 0, 0, 0, 7.08, { nook: 1 }], [11, 11, 4, 1, 0.3, 0, 0, 7.35, { nook: 1 }], [9, 9, 5, 1, 0.3, 0, 0, 7.75, { nook: 1 }],
+    [11, 11, 5, 1, 0, 0, 0, 8.41, { nook: 1 }], [11, 11, 5, 1, 0.3, 0, 0, 8.86, { nook: 1 }],
+    // Strömungsbank
+    [4, 4, 4, 3, 0, 0, 0, 0.91, { flow: 2 }], [4, 4, 4, 3, 0.3, 0, 0, 1.40, { flow: 2 }], [4, 4, 4, 2, 0, 0, 0, 2.25, { flow: 1 }],
+    [5, 5, 5, 3, 0, 0, 0, 2.58, { flow: 2 }], [4, 4, 4, 2, 0.3, 0, 0, 2.82, { flow: 1 }], [6, 6, 4, 2, 0, 0, 0, 3.67, { flow: 1 }],
+    [7, 7, 4, 2, 0, 0, 0, 4.23, { flow: 1 }], [5, 5, 4, 2, 0, 0, 0, 4.24, { flow: 2 }], [8, 8, 4, 2, 0, 0, 0, 4.92, { flow: 1 }],
+    [10, 10, 4, 3, 0.3, 0, 0, 5.41, { flow: 2 }], [9, 9, 5, 3, 0, 0, 0, 5.98, { flow: 2 }], [7, 7, 5, 2, 0.3, 0, 0, 6.35, { flow: 1 }],
+    [10, 10, 4, 2, 0.3, 0, 0, 7.22, { flow: 2 }], [8, 8, 5, 2, 0.3, 0, 0, 7.30, { flow: 1 }], [10, 10, 5, 2, 0, 0, 0, 8.05, { flow: 1 }],
+    [11, 11, 5, 2, 0, 0, 0, 8.53, { flow: 2 }], [11, 11, 5, 2, 0.3, 0, 0, 8.89, { flow: 1 }],
+    // Unzertrennlich
+    [5, 5, 4, 3, 0.3, 0, 0, 0.99, { together: 1 }], [7, 7, 4, 3, 0.3, 0, 0, 1.52, { together: 1 }], [7, 7, 5, 3, 0, 0, 0, 1.71, { together: 1 }],
+    [8, 8, 5, 3, 0, 0, 0, 2.64, { together: 1 }], [10, 10, 4, 3, 0, 0, 0, 2.83, { together: 1 }], [9, 9, 5, 3, 0, 0, 0, 3.42, { together: 1 }],
+    [6, 6, 5, 2, 0.3, 0, 0, 4.14, { together: 1 }], [9, 9, 5, 3, 0.3, 0, 0, 4.19, { together: 1 }], [7, 7, 5, 2, 0.3, 0, 0, 5.03, { together: 1 }],
+    [10, 10, 4, 2, 0.3, 0, 0, 5.82, { together: 1 }], [9, 9, 5, 2, 0.3, 0, 0, 6.72, { together: 1 }], [10, 10, 5, 2, 0, 0, 0, 7.10, { together: 1 }],
+    [11, 11, 5, 2, 0, 0, 0, 7.68, { together: 1 }], [10, 10, 5, 2, 0.3, 0, 0, 7.82, { together: 1 }],
+    // Schlossbank
+    [4, 4, 4, 2, 0, 0, 0, 1.14, { lock: 1 }], [4, 4, 4, 2, 0.3, 0, 0, 1.71, { lock: 1 }], [4, 4, 5, 2, 0, 0, 0, 2.29, { lock: 1 }],
+    [8, 8, 4, 3, 0, 0, 0, 3.18, { lock: 2 }], [8, 8, 4, 3, 0.3, 0, 0, 3.53, { lock: 2 }], [9, 9, 4, 3, 0, 0, 0, 4.12, { lock: 2 }],
+    [10, 10, 4, 3, 0, 0, 0, 4.54, { lock: 2 }], [6, 6, 5, 2, 0.3, 0, 0, 5.30, { lock: 1 }], [8, 8, 4, 2, 0.3, 0, 0, 5.32, { lock: 1 }],
+    [7, 7, 5, 2, 0, 0, 0, 5.60, { lock: 1 }], [10, 10, 4, 2, 0, 0, 0, 6.52, { lock: 2 }], [11, 11, 4, 2, 0.3, 0, 0, 7.01, { lock: 1 }],
+    [11, 11, 4, 2, 0.3, 0, 0, 7.32, { lock: 2 }], [9, 9, 5, 2, 0.3, 0, 0, 7.82, { lock: 1 }], [11, 11, 5, 2, 0.3, 0, 0, 8.71, { lock: 1 }],
+    // Zwei Sonderregeln auf einmal
+    [5, 5, 4, 1, 0, 0, 0, 2.61, { nook: 1, together: 1 }], [6, 6, 4, 1, 0, 0, 0, 3.42, { nook: 1, together: 1 }], [7, 7, 4, 1, 0, 0, 0, 4.27, { nook: 1, together: 1 }],
+    [8, 8, 4, 1, 0, 0, 0, 5.13, { nook: 1, together: 1 }], [9, 9, 4, 1, 0, 0, 0, 5.54, { nook: 1, together: 1 }], [8, 8, 5, 1, 0, 0, 0, 6.30, { nook: 1, together: 1 }],
+    [9, 9, 5, 1, 0, 0, 0, 7.01, { nook: 1, together: 1 }], [9, 9, 5, 1, 0.3, 0, 0, 7.44, { nook: 1, together: 1 }], [10, 10, 5, 1, 0.3, 0, 0, 8.41, { nook: 1, together: 1 }],
+    [5, 5, 4, 2, 0, 0, 0, 2.59, { together: 1, lock: 1 }], [5, 5, 4, 2, 0, 0, 0, 2.75, { together: 1, flow: 1 }], [7, 7, 4, 1, 0, 0, 0, 2.89, { full: 1, nook: 2 }],
+    [7, 7, 4, 1, 0, 0, 0, 3.01, { nook: 2, lock: 1 }], [5, 5, 4, 2, 0.3, 0, 0, 3.18, { full: 1, lock: 1 }], [7, 7, 5, 1, 0, 0, 0, 3.31, { nook: 2, together: 1 }],
+    [7, 7, 4, 2, 0.3, 0, 0, 3.40, { nook: 1, flow: 1 }], [5, 5, 4, 2, 0, 0, 0, 3.78, { flow: 1, lock: 1 }], [8, 8, 4, 1, 0.3, 0, 0, 3.87, { nook: 2, together: 1 }],
+    [6, 6, 4, 2, 0, 0, 0, 3.89, { full: 1, lock: 1 }], [9, 9, 4, 2, 0, 0, 0, 3.91, { nook: 1, lock: 1 }], [6, 6, 4, 2, 0, 0, 0, 4.00, { together: 1, lock: 1 }],
+    [6, 6, 5, 1, 0, 0, 0, 4.07, { nook: 2, flow: 1 }], [6, 6, 4, 1, 0, 0, 0, 4.08, { full: 1, nook: 1 }], [5, 5, 4, 2, 0, 0, 0, 4.12, { full: 1, flow: 1 }],
+    [6, 6, 4, 2, 0.3, 0, 0, 4.12, { together: 1, flow: 1 }], [5, 5, 5, 2, 0.3, 0, 0, 4.43, { full: 1, lock: 1 }], [5, 5, 5, 2, 0, 0, 0, 4.69, { full: 1, flow: 1 }],
+    [8, 8, 5, 1, 0.3, 0, 0, 4.72, { nook: 2, together: 1 }], [8, 8, 5, 1, 0, 0, 0, 4.80, { nook: 2, lock: 1 }], [6, 6, 4, 2, 0.3, 0, 0, 4.82, { flow: 1, lock: 1 }],
+    [8, 8, 5, 2, 0, 0, 0, 4.86, { nook: 1, flow: 1 }], [7, 7, 4, 2, 0.3, 0, 0, 4.93, { together: 1, lock: 1 }], [9, 9, 4, 1, 0, 0, 0, 4.94, { full: 1, nook: 2 }],
+    [10, 10, 4, 1, 0.3, 0, 0, 5.30, { nook: 2, together: 1 }], [8, 8, 4, 2, 0.3, 0, 0, 5.42, { together: 1, flow: 1 }], [9, 9, 5, 2, 0.3, 0, 0, 5.65, { nook: 1, lock: 1 }],
+    [8, 8, 4, 2, 0, 0, 0, 5.72, { flow: 1, lock: 1 }], [9, 9, 4, 1, 0.3, 0, 0, 5.76, { nook: 2, flow: 1 }], [6, 6, 5, 2, 0, 0, 0, 5.99, { full: 1, flow: 1 }],
+    [7, 7, 5, 1, 0, 0, 0, 6.01, { full: 1, nook: 1 }], [10, 10, 4, 2, 0, 0, 0, 6.02, { together: 1, lock: 1 }], [8, 8, 4, 2, 0.3, 0, 0, 6.16, { full: 1, lock: 1 }],
+    [7, 7, 5, 2, 0.3, 0, 0, 6.21, { together: 1, flow: 1 }], [8, 8, 5, 2, 0.3, 0, 0, 6.86, { together: 1, lock: 1 }], [9, 9, 5, 1, 0.3, 0, 0, 6.87, { nook: 2, flow: 1 }],
+    [10, 10, 5, 1, 0, 0, 0, 6.87, { nook: 2, lock: 1 }], [9, 9, 4, 1, 0, 0, 0, 6.87, { full: 1, nook: 1 }], [10, 10, 4, 2, 0.3, 0, 0, 6.97, { flow: 1, lock: 1 }],
+    [10, 10, 4, 2, 0, 0, 0, 7.01, { full: 1, lock: 1 }], [9, 9, 4, 2, 0, 0, 0, 7.01, { full: 1, flow: 1 }], [11, 11, 4, 2, 0.3, 0, 0, 7.03, { together: 1, flow: 1 }],
+    [11, 11, 4, 2, 0.3, 0, 0, 7.73, { flow: 1, lock: 1 }], [9, 9, 5, 2, 0.3, 0, 0, 7.79, { together: 1, lock: 1 }], [9, 9, 5, 2, 0, 0, 0, 7.86, { full: 1, flow: 1 }],
+    [10, 10, 5, 1, 0.3, 0, 0, 7.94, { nook: 2, flow: 1 }], [9, 9, 5, 1, 0, 0, 0, 8.05, { full: 1, nook: 1 }], [11, 11, 5, 2, 0, 0, 0, 8.10, { together: 1, flow: 1 }],
+    [9, 9, 5, 2, 0.3, 0, 0, 8.19, { full: 1, lock: 1 }], [10, 10, 5, 2, 0.3, 0, 0, 8.39, { together: 1, lock: 1 }], [10, 10, 5, 2, 0.3, 0, 0, 8.71, { flow: 1, lock: 1 }],
+    [10, 10, 5, 2, 0.3, 0, 0, 8.91, { full: 1, flow: 1 }], [11, 11, 5, 2, 0.3, 0, 0, 8.95, { together: 1, flow: 1 }], [10, 10, 5, 1, 0.3, 0, 0, 9.04, { full: 1, nook: 1 }],
+    [11, 11, 5, 2, 0.3, 0, 0, 9.19, { full: 1, lock: 1 }]
   ].map(function (r) {
-    return { schools: r[0], species: r[1], capacity: r[2], free: r[3], sleepers: r[4], hosts: r[5], buds: r[6], typical: r[7], stays: r[8] === 1 };
+    return { schools: r[0], species: r[1], capacity: r[2], free: r[3], sleepers: r[4], hosts: r[5], buds: r[6], typical: r[7], extras: r[8] || {} };
   });
 
   function twistsOf(recipe) {
-    return TWISTS.filter(function (twist) { return recipe[{ sleepers: 'sleepers', anemone: 'hosts', bud: 'buds', full: 'stays' }[twist]] > 0; });
+    var base = { sleepers: 'sleepers', anemone: 'hosts', bud: 'buds' };
+    return TWISTS.filter(function (twist) { return (base[twist] ? recipe[base[twist]] : recipe.extras[twist]) > 0; });
   }
 
   /** Verteilt die Tiere zufällig. Liefert `null`, wenn keine Lösung gefunden wurde. */
   function deal(recipe, options, rng) {
-    var species = shuffled(options.pool, rng).slice(0, recipe.species), animals = [], shelves = [], id = 0, i;
+    var species = shuffled(options.pool, rng).slice(0, recipe.species), animals = [], shelves = [], id = 0, i, extras = recipe.extras;
+    function add(fields) {
+      var shelf = emptyShelf(shelves.length);
+      Object.keys(fields).forEach(function (key) { shelf[key] = fields[key]; });
+      shelves.push(shelf);
+    }
     if (species.length < recipe.species) return null;
     for (i = 0; i < recipe.schools * recipe.capacity; i++) animals.push(species[Math.floor(i / recipe.capacity) % species.length]);
     animals = shuffled(animals, rng);
@@ -417,16 +508,26 @@
       var group = animals.slice(i * recipe.capacity, (i + 1) * recipe.capacity);
       // Fertige Schwärme zum Start wären geschenkt und sähen nach einem Fehler aus.
       if (group.every(function (s) { return s === group[0]; })) return null;
-      shelves.push({
-        id: i, host: null, opensAfter: 0,
+      add({
         animals: group.map(function (s) { return { id: id++, species: s, asleep: recipe.sleepers > 0 && rng() < recipe.sleepers }; })
       });
     }
-    for (i = 0; i < recipe.free; i++) shelves.push({ id: shelves.length, animals: [], host: null, opensAfter: 0 });
-    shuffled(species, rng).slice(0, recipe.hosts).forEach(function (host) { shelves.push({ id: shelves.length, animals: [], host: host, opensAfter: 0 }); });
-    for (i = 0; i < recipe.buds; i++) shelves.push({ id: shelves.length, animals: [], host: null, opensAfter: Math.min(recipe.schools - 1, 1 + i * 2) });
+    // Strömungs- und Schlossbänke liegen auf verschiedenen Plätzen. Der Schlüssel sitzt nie hinter dem eigenen Schloss.
+    var places = shuffled(shelves.map(function (shelf, index) { return index; }), rng);
+    places.splice(0, extras.flow || 0).forEach(function (index) { shelves[index].outflow = true; });
+    var lockable = places.splice(0, extras.lock || 0).every(function (index) {
+      var keys = species.filter(function (s) { return !shelves[index].animals.some(function (a) { return a.species === s; }); });
+      if (!keys.length) return false;
+      shelves[index].lock = keys[Math.floor(rng() * keys.length)];
+      return true;
+    });
+    if (!lockable) return null;
+    for (i = 0; i < recipe.free; i++) add({});
+    for (i = 0; i < (extras.nook || 0); i++) add({ room: recipe.capacity - 2 });
+    shuffled(species, rng).slice(0, recipe.hosts).forEach(function (host) { add({ host: host }); });
+    for (i = 0; i < recipe.buds; i++) add({ opensAfter: Math.min(recipe.schools - 1, 1 + i * 2) });
 
-    var board = makeBoard(recipe.capacity, shelves, 0, recipe.stays), path = provenPath(board);
+    var board = makeBoard(recipe.capacity, shelves, 0, extras.full, extras.together), path = provenPath(board);
     if (!path) return null;
     var par = path.length;
     return {
@@ -439,12 +540,14 @@
   function generate(options) {
     var rng = random(options.seed), target = options.target, start = Date.now(), best = null;
     function distance(recipe) { return Math.abs(recipe.typical - target); }
-    var allowed = RECIPES.filter(function (recipe) {
-      var twists = twistsOf(recipe);
-      return recipe.species <= options.pool.length && twists.every(function (t) { return options.twists.indexOf(t) >= 0; }) &&
-        (!options.featured || twists.indexOf(options.featured) >= 0);
+    var featured = options.featured || [];
+    var known = RECIPES.filter(function (recipe) {
+      return recipe.species <= options.pool.length && twistsOf(recipe).every(function (t) { return options.twists.indexOf(t) >= 0; });
     });
-    var recipes = (allowed.length ? allowed : RECIPES).slice().sort(function (a, b) { return distance(a) - distance(b); }).slice(0, 5);
+    var allowed = known.filter(function (recipe) {
+      return featured.every(function (t) { return twistsOf(recipe).indexOf(t) >= 0; });
+    });
+    var recipes = (allowed.length ? allowed : known).slice().sort(function (a, b) { return distance(a) - distance(b); }).slice(0, 5);
     for (var attempt = 0; attempt < (options.attempts || 24); attempt++) {
       var candidate = deal(recipes[attempt % recipes.length], options, rng);
       if (candidate && (!best || Math.abs(candidate.difficulty - target) < Math.abs(best.difficulty - target))) best = candidate;
@@ -468,7 +571,7 @@
       loose.forEach(function (s) { animals = animals.concat(s.animals); });
       animals = shuffled(animals, rng);
       loose.forEach(function (s) { s.animals = s.animals.map(function () { return animals[next++]; }); });
-      mixed = makeBoard(mixed.capacity, mixed.shelves, mixed.finished, mixed.stays);
+      mixed = makeBoard(mixed.capacity, mixed.shelves, mixed.finished, mixed.stays, mixed.together);
       if (loose.some(function (s) { return isComplete(mixed, s); }) || boardKey(mixed) === boardKey(board)) continue;
       if (provenPath(mixed)) return mixed;
     }
@@ -552,9 +655,31 @@
   }
 
   var SUCCESS = { cozy: 0.88, balanced: 0.76, tricky: 0.60 };
-  var PREMIERE = { sleepers: { level: 4, skill: 1.6 }, anemone: { level: 7, skill: 2.4 }, bud: { level: 11, skill: 3.4 }, full: { level: 14, skill: 3.6 } };
-  /** So oft kommt ein volles Riff: meist als Abschluss einer Fünferrunde, selten zwischendurch, nie in ruhigen Leveln. */
-  var FULL_REEF = { storm: 0.6, breeze: 0.1, calm: 0 };
+  var PREMIERE = { sleepers: { level: 4, skill: 1.6 }, anemone: { level: 7, skill: 2.4 }, bud: { level: 11, skill: 3.4 }, full: { level: 14, skill: 3.6 },
+    nook: { level: 18, skill: 4.0 }, flow: { level: 25, skill: 4.4 }, together: { level: 33, skill: 4.8 }, lock: { level: 42, skill: 5.2 } };
+  /** Wer langsamer vorankommt, lernt jede Regel trotzdem kennen: spätestens so viele Level später, dann in leichter Form. */
+  var PATIENCE_LEVELS = 12;
+  /** Wie oft eine Sonderregel vorkommt und wie oft es dann das volle Riff ist. Ruhige Level bleiben meist ohne. */
+  var SPECIAL_RATE = { storm: 0.85, breeze: 0.45, calm: 0.15 }, FULL_SHARE = { storm: 0.6, breeze: 0.15, calm: 0 };
+  /** Ab hier kommen auch zwei Sonderregeln auf einmal vor, wenn alle einzeln bekannt sind. */
+  var DOUBLES = { from: 50, rate: { storm: 0.6, breeze: 0.12, calm: 0 } };
+  var PAIRS = RECIPES.map(function (r) { return Object.keys(r.extras); }).filter(function (pair, i, list) {
+    return pair.length === 2 && list.findIndex(function (other) { return other.join() === pair.join(); }) === i;
+  });
+
+  /** Wählt die Sonderregeln für das nächste Level, möglichst nicht zweimal dieselbe hintereinander. */
+  function pickSpecials(p, number, mood, rng) {
+    var known = SPECIALS.filter(function (t) { return p.knownTwists.indexOf(t) >= 0; }), last = p.lastSpecials || [];
+    function fresh(list) {
+      var other = list.filter(function (x) { return [].concat(x).join() !== last.join(); });
+      return (other.length ? other : list)[Math.floor(rng() * (other.length || list.length))];
+    }
+    if (number >= DOUBLES.from && known.length === SPECIALS.length && rng() < DOUBLES.rate[mood]) return fresh(PAIRS).slice();
+    if (rng() >= SPECIAL_RATE[mood]) return [];
+    if (known.indexOf('full') >= 0 && rng() < FULL_SHARE[mood]) return ['full'];
+    var others = known.filter(function (t) { return t !== 'full' && !(mood === 'calm' && t === 'together'); });
+    return others.length ? [fresh(others)] : [];
+  }
 
   /** Können und Schwierigkeit liegen auf derselben Skala, ähnlich wie bei einer Elo-Zahl. */
   var Player = {
@@ -566,9 +691,10 @@
       p.streak += surprise > 0.03 ? 1 : surprise < -0.03 ? -1 : 0;
       // Zu Beginn lernt das Modell schnell, später ändert es seine Meinung nur langsam.
       var rate = (0.45 + 1.5 * Math.exp(-p.played / 8)) * (Math.abs(p.streak) >= 3 ? 1.5 : 1);
-      p.skill = Math.min(9, Math.max(0, p.skill + rate * surprise));
+      p.skill = Math.min(10, Math.max(0, p.skill + rate * surprise));
       p.played++;
-      level.twists.forEach(function (t) { if (p.knownTwists.indexOf(t) < 0) p.knownTwists.push(t); });
+      level.twists.forEach(function (t) { if (p.knownTwists.indexOf(t) < 0) { p.knownTwists.push(t); p.premiereAt = level.number; } });
+      p.lastSpecials = level.twists.filter(function (t) { return SPECIALS.indexOf(t) >= 0; });
       p.history.push({ number: level.number, difficulty: level.difficulty, mastery: mastery(outcome), stars: starsFor(outcome), skill: p.skill });
       if (p.history.length > 400) p.history.shift();
     },
@@ -581,13 +707,14 @@
       else if (number % 5 === 1) { target -= number > 1 ? 0.6 : 0; mood = 'calm'; }
       else if (number % 5 === 3) target += 0.25;
       var premiere = mood === 'storm' ? null : TWISTS.filter(function (t) {
-        return p.knownTwists.indexOf(t) < 0 && number >= PREMIERE[t].level && p.skill >= PREMIERE[t].skill;
+        return p.knownTwists.indexOf(t) < 0 && number >= PREMIERE[t].level && (p.skill >= PREMIERE[t].skill || number >= PREMIERE[t].level + PATIENCE_LEVELS);
       })[0] || null;
+      // Nach jeder Neuerung erst ein paar Level zum Eingewöhnen.
+      if (number - (p.premiereAt || 0) < 3) premiere = null;
       if (premiere) target -= 0.5;
       // Nicht jedes Level enthält alles, sonst geht die Abwechslung verloren.
-      var twists = premiere ? [premiere] : p.knownTwists.filter(function (t) { return t !== 'full' && rng() < 0.6; }), pool = [];
-      var featured = premiere;
-      if (!premiere && p.knownTwists.indexOf('full') >= 0 && rng() < FULL_REEF[mood]) { featured = 'full'; twists.push('full'); }
+      var featured = premiere ? [premiere] : pickSpecials(p, number, mood, rng), pool = [];
+      var twists = premiere ? [premiere] : p.knownTwists.filter(function (t) { return SPECIALS.indexOf(t) < 0 && rng() < 0.6; }).concat(featured);
       for (var i = 0; i < Player.speciesUnlocked(number); i++) pool.push(i);
       return { number: number, target: Math.max(0, target), mood: mood, twists: twists, featured: featured, pool: pool, seed: Math.floor(rng() * 4294967296), patience: 1500 };
     },
@@ -595,8 +722,8 @@
   };
 
   Riff.core = {
-    TWISTS: TWISTS, RECIPES: RECIPES, random: random, shuffled: shuffled, newSeed: newSeed,
-    makeBoard: makeBoard, cloneBoard: cloneBoard, tip: tip, tipCount: tipCount, isSolved: isSolved, isOpen: isOpen, isDone: isDone, provenPath: provenPath,
+    TWISTS: TWISTS, SPECIALS: SPECIALS, PREMIERE: PREMIERE, RECIPES: RECIPES, random: random, shuffled: shuffled, newSeed: newSeed,
+    makeBoard: makeBoard, cloneBoard: cloneBoard, tip: tip, tipCount: tipCount, isSolved: isSolved, isOpen: isOpen, isDone: isDone, isLocked: isLocked, roomOf: roomOf, hasLock: hasLock, provenPath: provenPath,
     totalSchools: totalSchools, animalCount: animalCount, countFor: countFor, usefulMoves: usefulMoves, applyMove: applyMove,
     solve: solve, solveBest: solveBest, naiveMove: naiveMove, measure: measure, deal: deal, generate: generate, reshuffle: reshuffle,
     Session: Session, findHint: findHint, Player: Player, mastery: mastery, starsFor: starsFor

@@ -31,7 +31,7 @@
       save.player.history.push({ number: n, difficulty: Math.max(0, value - 1.15 + [0.8, -0.6, 0, 0.25, 0][n % 5]), mastery: 0.8, stars: 2 + n % 2, skill: value });
     }
     save.player.skill = skill; save.player.played = level - 1; save.stars = (level - 1) * 2;
-    save.player.knownTwists = core.TWISTS.filter((_, i) => level > [4, 7, 11, 14][i]);
+    save.player.knownTwists = core.TWISTS.filter(t => level > core.PREMIERE[t].level);
     if (!query.has('intro')) save.explained = core.TWISTS.slice();
     save.schools = save.schools.map((_, i) => i < Player.speciesUnlocked(level) ? (i * 5) % 13 + 2 : 0);
     return save;
@@ -132,7 +132,7 @@
   /** Das nächste Level entsteht schon, während die Siegeskarte zu sehen ist. */
   function planNext() {
     const plan = Player.plan(save.player, save.levelNumber, core.newSeed()), forced = query.get('twist');
-    if (forced) { plan.featured = forced; plan.twists = plan.twists.filter(t => t !== forced).concat(forced); }
+    if (forced) { plan.featured = forced.split(','); plan.twists = plan.twists.filter(t => core.SPECIALS.indexOf(t) < 0 && plan.featured.indexOf(t) < 0).concat(plan.featured); }
     return (upcoming = brain.run('level', plan));
   }
   function nextLevel() { const task = upcoming || planNext(); upcoming = null; return task; }
@@ -145,9 +145,7 @@
     measureBars();
     scene.present(session.board, session.level.mood);
     store();
-    // Neues wird einmal erklärt, ein volles Riff jedes Mal angekündigt.
-    const news = session.level.twists.find(t => save.explained.indexOf(t) < 0) || (session.board.stays ? 'full' : null);
-    if (news && phase === 'playing') showTwist(news);
+    if (phase === 'playing') announce(session.level.twists);
     if (phase === 'stuck') showStuck();
     tutorial();
     render();
@@ -173,11 +171,11 @@
   // ---------------------------------------------------------------- Züge
   function tap(index) {
     if (!canPlay()) return;
-    const board = save.session.board, animals = board.shelves[index].animals, free = animals.length > 0 && !core.isDone(board, index);
-    if (guide && guide.steps) guide = null;
+    const board = save.session.board, animals = board.shelves[index].animals, free = animals.length > 0 && core.isOpen(board, index) && !core.isDone(board, index);
+    if (guide && save.levelNumber !== 1) guide = null;
     scene.clearHint();
     if (selected === null) {
-      if (free) select(index); else { scene.reject(index); if (animals.length) sound.play('deny'); }
+      if (free) select(index); else { scene.reject(index); explain(whyClosed(board, index)); if (animals.length) sound.play('deny'); }
     } else if (selected === index) {
       sound.play('drop');
       select(null);
@@ -185,10 +183,34 @@
       perform({ from: selected, to: index });
     } else {
       scene.reject(selected);
+      explain(whyNot(board, selected, index));
       // Passt nicht: Die angetippte Bank wird zur neuen Auswahl.
       if (free) select(index); else sound.play('deny');
     }
     render();
+  }
+
+  // -- Warum geht das nicht? Kurze Begründung statt Rätselraten.
+  function whyClosed(board, index) {
+    const shelf = board.shelves[index];
+    if (core.isLocked(board, index)) return `Verschlossen! Sortiere erst alle Tiere dieser Art fertig: ${art.SPECIES[shelf.lock].kind}.`;
+    if (!core.isOpen(board, index)) return 'Diese Bank wächst noch. Schick erst weitere Schwärme los.';
+    if (core.isDone(board, index)) return 'Hier ruht schon ein fertiger Schwarm.';
+    return null;
+  }
+  function whyNot(board, from, to) {
+    const closed = whyClosed(board, to), target = board.shelves[to], animal = core.tip(board.shelves[from]), other = core.tip(target);
+    if (closed) return closed;
+    if (!animal || (other && other.species !== animal.species)) return null;
+    if (target.outflow) return 'Auf der Strömungsbank kann niemand landen.';
+    if (target.host !== null && target.host !== animal.species) return `Hier darf nur eine Art anlegen: ${art.SPECIES[target.host].kind}.`;
+    if (target.animals.length >= core.roomOf(board, target)) return 'Hier ist kein Platz mehr.';
+    return board.together ? 'Sie bleiben zusammen, aber hier ist nicht genug Platz für alle.' : null;
+  }
+  function explain(text) {
+    if (!text || save.levelNumber === 1) return;
+    const note = guide = { text };
+    later(4.5, () => { if (guide === note) { guide = null; render(); } });
   }
 
   function select(index) {
@@ -205,7 +227,7 @@
     const landing = 0.46 + result.moved.length * 0.075;
     result.moved.forEach((_, order) => sound.play('plop' + Math.min(6, order + 1), 0.4 + order * 0.075));
     if (result.awakened.length) sound.play('wake', 0.18);
-    if (result.opened.length) sound.play('grow', landing + 0.3);
+    if (result.opened.length || result.unlocked.length) sound.play('grow', landing + 0.3);
     if (result.school.length) {
       sound.play('school' + Math.min(11, finished - 1), landing);
       save.schools[result.school[0].species]++;
@@ -311,7 +333,12 @@
     $('wait').hidden = phase !== 'preparing';
     $('shelves').hidden = !session || phase === 'preparing';
     $('level').textContent = 'Level ' + (session ? session.level.number : save.levelNumber);
-    $('mood').innerHTML = session ? icon(session.level.mood) + MOODS[session.level.mood] + (session.board.stays ? '<b>Volles Riff</b>' : '') : '';
+    // Sonderregeln stehen das ganze Level über oben. Antippen zeigt die Erklärung noch einmal.
+    const mood = session ? icon(session.level.mood) + MOODS[session.level.mood] + specialsOf(session).map(t => `<button data-rule="${t}">${TWIST[t][1]}</button>`).join('') : '';
+    if ($('mood').dataset.key !== mood) {
+      $('mood').dataset.key = mood; $('mood').innerHTML = mood;
+      $('mood').querySelectorAll('button').forEach(button => { button.onclick = () => { if (canPlay()) ruleCard(button.dataset.rule, 'info'); }; });
+    }
     const total = session ? core.totalSchools(session.board) : 0, done = session ? session.board.finished : 0, progress = $('progress');
     if (progress.children.length !== total) progress.innerHTML = icon('fish').repeat(total);
     Array.from(progress.children).forEach((fish, i) => fish.setAttribute('class', i < done ? 'done' : ''));
@@ -380,7 +407,10 @@
       if (!shelf) return;
       let text = 'Bank ' + (i + 1);
       if (shelf.host !== null) text += ', nur für ' + art.SPECIES[shelf.host].kind;
-      if (!core.isOpen(board, i)) text += ', noch geschlossen';
+      if (shelf.room) text += `, Felsnische mit ${shelf.room} Plätzen`;
+      if (shelf.outflow) text += ', Strömungsbank, nur zum Verlassen';
+      if (core.isLocked(board, i)) text += `, verschlossen, bis diese Art fertig ist: ${art.SPECIES[shelf.lock].kind}`;
+      else if (!core.isOpen(board, i)) text += ', noch geschlossen';
       else if (core.isDone(board, i)) text += `, fertig: ${art.SPECIES[shelf.animals[0].species].kind}, Schwarm ruht`;
       else if (!shelf.animals.length) text += ', leer';
       else text += ', von vorn: ' + shelf.animals.slice().reverse().map(a => a.asleep ? 'schlafend' : art.SPECIES[a.species].kind).join(', ');
@@ -460,21 +490,42 @@
     sleepers: ['shell:blink', 'Schlafmuscheln', 'Manche Tiere schlafen noch in ihrer Muschel. Sie wachen auf, sobald sie ganz vorn sitzen oder ein Artgenosse direkt vor ihnen liegt.'],
     anemone: ['crab:happy', 'Anemonenbank', 'Hier darf nur der Stammgast auf der Plakette anlegen. Alle anderen müssen woandershin.'],
     bud: ['bud:blink', 'Korallenknospe', 'Diese Bank muss erst wachsen. Schick so viele Schwärme los, wie auf der Knospe steht, dann geht sie auf.'],
-    full: ['octopus:blink', 'Volles Riff', 'Aufgepasst, hier gilt eine andere Regel: Fertige Schwärme schwimmen nicht davon. Sie schlafen auf ihrer Bank ein und belegen sie bis zum Schluss. Erst wenn alle sortiert sind, ziehen sie gemeinsam los.']
+    full: ['octopus:blink', 'Volles Riff', 'Aufgepasst, hier gilt eine andere Regel: Fertige Schwärme schwimmen nicht davon. Sie schlafen auf ihrer Bank ein und belegen sie bis zum Schluss. Erst wenn alle sortiert sind, ziehen sie gemeinsam los.',
+      'Fertige Schwärme bleiben diesmal liegen und belegen ihre Bank. Teil dir den Platz gut ein!'],
+    nook: ['hermit:happy', 'Felsnische', 'Diese kurze Bank hat nur Platz für wenige Tiere. Ein ganzer Schwarm passt nicht hinein, aber zum Zwischenparken ist sie Gold wert.',
+      'Die Felsnische ist kurz und nur zum Parken da.'],
+    flow: ['turtle:happy', 'Strömungsbank', 'Hier zieht die Strömung alle hinaus: Tiere können diese Bank verlassen, aber niemand kann darauf landen. Die Pfeile zeigen sie dir.',
+      'Von der Strömungsbank können Tiere nur weg, landen kann dort niemand.'],
+    together: ['penguin:happy', 'Unzertrennlich', 'Aufgepasst, hier gilt eine andere Regel: Gleiche Tiere, die nebeneinander sitzen, halten zusammen. Sie ziehen nur um, wenn auf der neuen Bank Platz für alle ist. Die Herzen zeigen dir, wer zusammengehört.',
+      'Gleiche Nachbarn ziehen diesmal nur gemeinsam um. Schau vorher, ob der Platz für alle reicht!'],
+    lock: ['puffer:happy', 'Schlossbank', 'Diese Bank ist verschlossen. Das Tier auf dem Schloss verrät den Schlüssel: Sortiere alle seine Artgenossen fertig, dann geht sie auf.',
+      'Die Schlossbank öffnet sich, sobald die abgebildete Art fertig sortiert ist.']
   };
-  const FULL_AGAIN = 'Fertige Schwärme bleiben diesmal liegen und belegen ihre Bank. Teil dir den Platz gut ein!';
-  function showTwist(twist) {
+  const specialsOf = session => session.level.twists.filter(t => core.SPECIALS.indexOf(t) >= 0);
+  /** Diese Regeln gelten für das ganze Brett und sind ihm nicht anzusehen, darum werden sie jedes Mal angekündigt. */
+  const ALWAYS = ['full', 'together'];
+
+  /** Neues wird ausführlich erklärt, danach gibt es nur noch eine kurze Ankündigung. */
+  function announce(twists) {
+    const fresh = twists.filter(t => save.explained.indexOf(t) < 0), specials = twists.filter(t => core.SPECIALS.indexOf(t) >= 0);
+    const cards = fresh.map(t => next => ruleCard(t, 'new', next));
+    if (specials.length > 1) cards.push(next => doubleCard(specials, next));
+    else specials.filter(t => ALWAYS.indexOf(t) >= 0 && fresh.indexOf(t) < 0).forEach(t => cards.push(next => ruleCard(t, 'again', next)));
+    (function show() { const card = cards.shift(); if (card && phase === 'playing') card(show); })();
+  }
+  function ruleCard(twist, mode, next) {
+    const info = TWIST[twist], again = mode === 'again';
+    explainCard(`<p class="quiet">${mode === 'new' ? 'Neu im Riff' : again ? 'Sonderlevel' : 'So geht’s'}</p><canvas class="portrait" data-art="${info[0]}"></canvas><h3>${info[1]}</h3><p>${again ? info[3] : info[2]}</p>`,
+      info[1], again ? 'Los geht’s' : 'Alles klar', () => { if (save.explained.indexOf(twist) < 0) save.explained.push(twist); if (next) next(); });
+  }
+  function doubleCard(twists, next) {
+    explainCard(`<p class="quiet">Sonderlevel</p><h3>Doppelt knifflig</h3>${twists.map(t => `<div class="friend"><canvas data-art="${TWIST[t][0]}"></canvas><div><b>${TWIST[t][1]}</b><small>${TWIST[t][3]}</small></div></div>`).join('')}`,
+      'Doppelt knifflig', 'Los geht’s', next);
+  }
+  function explainCard(html, label, button, after) {
     explaining = true;
-    const known = save.explained.indexOf(twist) >= 0;
-    const done = () => {
-      explaining = false;
-      if (!known) save.explained.push(twist);
-      closeCard(); store(); render();
-      // Auch wenn gerade etwas anderes neu war: Das volle Riff wird immer angekündigt.
-      if (twist !== 'full' && phase === 'playing' && save.session.board.stays) showTwist('full');
-    };
-    openCard(`<p class="quiet">${known ? 'Sonderlevel' : 'Neu im Riff'}</p><canvas class="portrait" data-art="${TWIST[twist][0]}"></canvas><h3>${TWIST[twist][1]}</h3><p>${known ? FULL_AGAIN : TWIST[twist][2]}</p><button class="big" data-do="done">${known ? 'Los geht’s' : 'Alles klar'}</button>`,
-      { label: TWIST[twist][1], escape: done, actions: { done } });
+    const done = () => { explaining = false; closeCard(); if (after) after(); store(); render(); };
+    openCard(`${html}<button class="big" data-do="done">${button}</button>`, { label, escape: done, actions: { done } });
     render();
   }
 
@@ -534,13 +585,13 @@
 
   const PLOT = { w: 720, h: 270, left: 34, right: 14, top: 12, bottom: 42 };
   const plotX = (records, i) => PLOT.left + (PLOT.w - PLOT.left - PLOT.right) * i / (records.length - 1);
-  const plotY = value => PLOT.h - PLOT.bottom - (PLOT.h - PLOT.top - PLOT.bottom) * value / 9;
+  const plotY = value => PLOT.h - PLOT.bottom - (PLOT.h - PLOT.top - PLOT.bottom) * value / 10;
   function chart(records) {
     const every = Math.ceil(records.length / 8);
-    const grid = [0, 3, 6, 9].map(v => `<line x1="${PLOT.left}" x2="${PLOT.w - PLOT.right}" y1="${plotY(v)}" y2="${plotY(v)}" stroke="#17284a" stroke-opacity=".13"/><text x="${PLOT.left - 10}" y="${plotY(v) + 5}" text-anchor="end">${v}</text>`).join('');
+    const grid = [0, 2, 4, 6, 8, 10].map(v => `<line x1="${PLOT.left}" x2="${PLOT.w - PLOT.right}" y1="${plotY(v)}" y2="${plotY(v)}" stroke="#17284a" stroke-opacity=".13"/><text x="${PLOT.left - 10}" y="${plotY(v) + 5}" text-anchor="end">${v}</text>`).join('');
     const labels = records.map((r, i) => i % every ? '' : `<text x="${plotX(records, i)}" y="${PLOT.h - 20}" text-anchor="middle">${r.number}</text>`).join('');
     const line = records.map((r, i) => `${i ? 'L' : 'M'}${plotX(records, i).toFixed(1)} ${plotY(r.skill).toFixed(1)}`).join('');
-    const dots = records.map((r, i) => `<circle cx="${plotX(records, i).toFixed(1)}" cy="${plotY(Math.min(9, r.difficulty)).toFixed(1)}" r="5" fill="#e2553f" stroke="#fffaf0" stroke-width="2"/>`).join('');
+    const dots = records.map((r, i) => `<circle cx="${plotX(records, i).toFixed(1)}" cy="${plotY(Math.min(10, r.difficulty)).toFixed(1)}" r="5" fill="#e2553f" stroke="#fffaf0" stroke-width="2"/>`).join('');
     return `<div class="legend"><span><i></i>Dein Können</span><span><i></i>Schwierigkeit des Levels</span></div>
       <div class="plot" id="plot"><svg viewBox="0 0 ${PLOT.w} ${PLOT.h}" role="img" aria-label="Verlauf von Können und Schwierigkeit über ${records.length} Level" font-size="15" fill="#17284a">${grid}${labels}
       <text x="${(PLOT.w + PLOT.left) / 2}" y="${PLOT.h - 2}" text-anchor="middle">Level</text>
